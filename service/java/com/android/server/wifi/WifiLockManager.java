@@ -19,15 +19,20 @@ package com.android.server.wifi;
 import android.annotation.NonNull;
 import android.app.ActivityManager;
 import android.content.Context;
+import android.database.ContentObserver;
+import android.net.Uri;
 import android.net.wifi.IWifiLowLatencyLockListener;
 import android.net.wifi.WifiManager;
 import android.os.BatteryStatsManager;
 import android.os.Binder;
+import android.os.Handler;
 import android.os.IBinder;
+import android.os.Looper;
 import android.os.RemoteCallbackList;
 import android.os.RemoteException;
 import android.os.WorkSource;
 import android.os.WorkSource.WorkChain;
+import android.provider.Settings;
 import android.util.Log;
 import android.util.Pair;
 import android.util.SparseArray;
@@ -137,6 +142,38 @@ public class WifiLockManager {
 
         // Register for UID fg/bg transitions
         registerUidImportanceTransitions();
+
+        // Global "WiFi low latency" toggle (RedMagic-style, driven by the SystemUI Quick Settings
+        // tile via Settings.Global). When enabled, force low-latency mode so the chip's power-save
+        // micro-sleeps stay off regardless of foreground/screen state, killing ping jitter.
+        registerLowLatencyForcedObserver();
+    }
+
+    /**
+     * Settings.Global key toggled by the "WiFi low latency" Quick Settings tile. 1 = force
+     * low-latency (power-save off) whenever Wi-Fi is connected, 0 (default) = normal behavior.
+     */
+    public static final String WIFI_LOW_LATENCY_FORCED = "wifi_low_latency_forced";
+
+    private void registerLowLatencyForcedObserver() {
+        Uri uri = Settings.Global.getUriFor(WIFI_LOW_LATENCY_FORCED);
+        if (uri == null) {
+            return;
+        }
+        ContentObserver observer = new ContentObserver(new Handler(Looper.getMainLooper())) {
+            @Override
+            public void onChange(boolean selfChange) {
+                applyLowLatencyForced();
+            }
+        };
+        mFrameworkFacade.registerContentObserver(mContext, uri, true, observer);
+        applyLowLatencyForced();
+    }
+
+    private void applyLowLatencyForced() {
+        final boolean force =
+                mFrameworkFacade.getIntegerSetting(mContext, WIFI_LOW_LATENCY_FORCED, 0) == 1;
+        mThreadRunner.post(() -> forceLowLatencyMode(force), "applyLowLatencyForced");
     }
 
     private boolean canDisableChipPowerSave() {
